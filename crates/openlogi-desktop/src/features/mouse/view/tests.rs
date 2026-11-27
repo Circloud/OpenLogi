@@ -255,7 +255,6 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     view.read_with(cx, |view, _| {
         assert_eq!(picker_drafts(view).shortcut_mode, ShortcutMode::Tap);
     });
-    click_picker_control(cx, "inspector-current-action");
     cx.update(|window, cx| {
         view.read(cx)
             .action_search

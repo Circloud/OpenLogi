@@ -262,7 +262,7 @@ pub(super) fn execute(action: &Action) {
 /// which isn't a USB HID keyboard usage and so has no [`KeyCombo`]
 /// representation — unlike on macOS/Linux, where the same shortcuts are
 /// ordinary modifier+key chords. [`press_shortcut`] posts the `Err` case
-/// directly instead of routing it through [`press_combo`].
+/// directly instead of routing it through [`super::press_combo`].
 fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
     let text = match shortcut {
         Shortcut::BrowserBack => return Err(VK_BROWSER_BACK),

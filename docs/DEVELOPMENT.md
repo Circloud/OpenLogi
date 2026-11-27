@@ -416,6 +416,26 @@ thrash.
 - First-time-fork PRs may sit in `action_required` until a maintainer approves the
   workflow run — that is fine; still do not push until the local gate is green.
 
+## Windows virtual HID driver packaging
+
+The Windows build prepares the driver before compiling the Agent. The portable
+ZIP starts with `OpenLogi.exe`, and the MSI uses the same installation layout.
+
+On a fork, run **Build** with **Build Windows ZIP and MSI artifacts only**
+enabled to use GitHub-hosted Windows runners and produce artifacts without
+publishing a release. Unsigned x64 builds compile the pinned WinUHid revision
+with the WDK and embed a 90-day test certificate. An administrator must
+explicitly trust that certificate if the bundled driver needs to be installed.
+An already working WinUHid installation is reused.
+
+For an externally signed driver, set the repository Actions variables
+`OPENLOGI_WINUHID_X64_URL` and `OPENLOGI_WINUHID_X64_SHA256`, or the corresponding
+`OPENLOGI_WINUHID_ARM64_URL` and `OPENLOGI_WINUHID_ARM64_SHA256`. The HTTPS ZIP
+must contain `WinUHidDriver.inf`, `WinUHidDriver.dll`, and `WinUHidDriver.cat`
+at its root. Signed app builds and ARM64 builds only embed this configured
+driver package. Without it, they can still use an already installed WinUHid
+driver.
+
 ## Packaging the macOS DMG
 
 ```sh

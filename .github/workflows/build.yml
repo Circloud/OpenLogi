@@ -60,6 +60,10 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled, closed]
   workflow_dispatch:
     inputs:
+      windows_only:
+        description: Build Windows ZIP and MSI artifacts only.
+        type: boolean
+        default: false
       sign:
         description: Sign and notarize (needs the release-environment secrets).
         type: boolean
@@ -106,7 +110,7 @@ jobs:
   # the previous one, but this job fails the gate and all build jobs skip.
   should-build:
     name: Should build
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    runs-on: ${{ github.event.repository.fork && 'ubuntu-24.04' || 'nscloud-ubuntu-24.04-amd64-2x4' }}
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:
@@ -152,7 +156,7 @@ jobs:
   macos:
     name: macOS DMG (${{ matrix.arch }})
     needs: should-build
-    if: ${{ needs.should-build.outputs.run == 'true' }}
+    if: ${{ needs.should-build.outputs.run == 'true' && !inputs.windows_only }}
     # Apple Silicon compiles both slices. Building the Intel slice on the arm64
     # runner is supported by Rust and Xcode; every bundled Mach-O is checked
     # below before it can ship.
@@ -458,7 +462,7 @@ jobs:
     # Both arches build on the x86_64 runner — arm64 as an MSVC cross-compile.
     # Native Arm runners are not an option: artifact-signing-action refuses to
     # run on them, while the signing itself is arch-agnostic over the PE file.
-    runs-on: nscloud-windows-2022-amd64-8x16
+    runs-on: ${{ github.event.repository.fork && 'windows-2025' || 'nscloud-windows-2022-amd64-8x16' }}
     strategy:
       fail-fast: false
       matrix:
@@ -573,6 +577,21 @@ jobs:
       # manifest URL from the host itself. Unsigned builds get empty values:
       # the app then reads the official host and keeps the fail-closed dev
       # behaviour, since no key is embedded.
+      - name: Prepare Windows virtual HID driver
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          SIGN_INSTALLERS: ${{ inputs.sign }}
+          WINUHID_X64_URL: ${{ vars.OPENLOGI_WINUHID_X64_URL }}
+          WINUHID_X64_SHA256: ${{ vars.OPENLOGI_WINUHID_X64_SHA256 }}
+          WINUHID_ARM64_URL: ${{ vars.OPENLOGI_WINUHID_ARM64_URL }}
+          WINUHID_ARM64_SHA256: ${{ vars.OPENLOGI_WINUHID_ARM64_SHA256 }}
+        run: |
+          $url = if ($env:TARGET_ARCH -eq 'arm64') { $env:WINUHID_ARM64_URL } else { $env:WINUHID_X64_URL }
+          $sha256 = if ($env:TARGET_ARCH -eq 'arm64') { $env:WINUHID_ARM64_SHA256 } else { $env:WINUHID_X64_SHA256 }
+          $testSigning = $env:SIGN_INSTALLERS -ne 'true'
+          & ./packaging/windows/Prepare-WinUHid.ps1 -Architecture $env:TARGET_ARCH -SignedPackageUrl $url -SignedPackageSha256 $sha256 -AllowTestSigning:$testSigning
+
       - name: Build OpenLogi executables
         shell: bash
         run: |
@@ -677,6 +696,7 @@ jobs:
           # The MSI extracts this ZIP but only installs its explicitly listed
           # executables, so the portable marker never enters an MSI install.
           Copy-Item packaging\windows\openlogi-installation.json stage\openlogi-installation.json
+          Copy-Item packaging\windows\WinUHid-LICENSE stage\WinUHid-LICENSE
           # Zipping after signing is safe: Authenticode lives in the PE files.
           $ref = $env:GITHUB_REF_NAME -replace '/', '-'
           Compress-Archive -Path stage\* -DestinationPath "dist\OpenLogi-$ref-windows-${{ matrix.arch }}.zip"
@@ -691,7 +711,7 @@ jobs:
 
   windows-msi:
     name: Windows MSI (${{ matrix.arch }})
-    runs-on: nscloud-windows-2022-amd64-4x8
+    runs-on: ${{ github.event.repository.fork && 'windows-2025' || 'nscloud-windows-2022-amd64-4x8' }}
     needs: [should-build, windows]
     # `needs` only orders the jobs; this gate runs the MSI legs even when the
     # windows matrix AGGREGATE failed. The by-name artifact download below
@@ -872,7 +892,7 @@ jobs:
   linux-packages:
     name: Linux packages (${{ matrix.arch }})
     needs: should-build
-    if: ${{ needs.should-build.outputs.run == 'true' }}
+    if: ${{ needs.should-build.outputs.run == 'true' && !inputs.windows_only }}
     runs-on: ${{ matrix.runner }}
     # Bound a hang so it can't hold a PR build slot for the 6-hour runner
     # default; a cargo build + nfpm package is well under this.
@@ -1016,7 +1036,7 @@ jobs:
   linux-flatpak:
     name: Linux Flatpak (${{ matrix.arch }})
     needs: should-build
-    if: ${{ needs.should-build.outputs.run == 'true' }}
+    if: ${{ needs.should-build.outputs.run == 'true' && !inputs.windows_only }}
     runs-on: ${{ matrix.runner }}
     # Measured at ~10 minutes cold on ubuntu-latest, so this is a bound on a
     # hang rather than an estimate — sized like linux-packages' 30 above, with
@@ -1165,7 +1185,7 @@ jobs:
     name: Build results
     if: ${{ always() }}
     needs: [should-build, macos, windows, windows-msi, linux-packages, linux-flatpak]
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    runs-on: ${{ github.event.repository.fork && 'ubuntu-24.04' || 'nscloud-ubuntu-24.04-amd64-2x4' }}
     outputs:
       macos: ${{ needs.macos.result }}
       windows: ${{ needs.windows.result }}

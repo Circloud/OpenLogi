@@ -37,6 +37,16 @@ fn mouse_profile_target_defaults_for_old_configs_and_roundtrips() {
 }
 
 #[test]
+fn windows_hid_keyboard_is_opt_in_and_survives_a_config_reload() {
+    let mut config: Config =
+        toml::from_str("schema_version = 7\n").expect("config predating the HID setting");
+    assert!(!config.app_settings.windows_hid_keyboard);
+
+    config.app_settings.windows_hid_keyboard = true;
+    assert!(write_and_read(&config).app_settings.windows_hid_keyboard);
+}
+
+#[test]
 fn app_settings_default_omits_block() {
     let cfg = Config::default();
     let body = toml::to_string_pretty(&cfg).expect("serialize");

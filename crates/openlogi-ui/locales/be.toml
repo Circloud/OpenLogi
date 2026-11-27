@@ -54,6 +54,12 @@ enable = "Уключыць"
 not_now = "Не зараз"
 
 [app]
+windows_hid_keyboard = "Use virtual HID keyboard"
+windows_hid_keyboard_description = "Use a virtual keyboard for Windows keyboard actions."
+windows_hid_keyboard_unavailable = "Virtual keyboard unavailable"
+windows_hid_keyboard_retry = "Retry"
+windows_hid_keyboard_starting = "Starting virtual keyboard"
+
 open_openlogi = "Адкрыць OpenLogi"
 quit_openlogi = "Закрыць OpenLogi"
 show_main_window = "Паказаць галоўнае акно"

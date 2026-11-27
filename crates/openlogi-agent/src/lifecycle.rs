@@ -116,9 +116,13 @@ impl Booted {
     ) -> Option<Self> {
         // Read before `config` moves into the orchestrator.
         let capture_mouse_events = config.app_settings.capture_mouse_events;
+        #[cfg(target_os = "windows")]
+        let windows_hid_keyboard = config.app_settings.windows_hid_keyboard;
         #[cfg(target_os = "macos")]
         let launch_at_login = config.app_settings.launch_at_login;
         let core = startup::bootstrap(config).await?;
+        #[cfg(target_os = "windows")]
+        crate::virtual_keyboard::configure_windows(windows_hid_keyboard, &core.observable);
         Some(Self {
             core,
             signals: ShutdownSignals::install(),
@@ -316,6 +320,8 @@ impl Armed {
     /// told to leave (low-frequency by contract — [`startup::WatcherEvent`]).
     async fn run(self) {
         let Self { mut running } = self;
+        #[cfg(target_os = "windows")]
+        crate::virtual_keyboard::watch_windows_status(Arc::clone(&running.observable));
         #[cfg(target_os = "macos")]
         if request_input_monitoring_and_schedule_relaunch().await {
             running

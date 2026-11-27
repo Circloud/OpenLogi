@@ -376,13 +376,22 @@ impl AppState {
         what: &str,
         chosen: Vec<openlogi_ipc::ChosenLight>,
     ) -> bool {
-        if self.persist_config(what) {
-            let revision = self.config.revision();
-            let mut reload = crate::services::ipc::ReloadConfig {
+        self.persist_and_reload_request(
+            what,
+            crate::services::ipc::ReloadConfig {
                 chosen,
-                revision,
                 ..Default::default()
-            };
+            },
+        )
+    }
+
+    fn persist_and_reload_request(
+        &mut self,
+        what: &str,
+        mut reload: crate::services::ipc::ReloadConfig,
+    ) -> bool {
+        if self.persist_config(what) {
+            reload.revision = self.config.revision();
             self.track_external_config_reload(&mut reload);
             self.send_config_reload(reload);
             true

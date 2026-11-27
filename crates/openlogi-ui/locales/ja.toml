@@ -54,6 +54,12 @@ enable = "有効にする"
 not_now = "今はしない"
 
 [app]
+windows_hid_keyboard = "Use virtual HID keyboard"
+windows_hid_keyboard_description = "Use a virtual keyboard for Windows keyboard actions."
+windows_hid_keyboard_unavailable = "Virtual keyboard unavailable"
+windows_hid_keyboard_retry = "Retry"
+windows_hid_keyboard_starting = "Starting virtual keyboard"
+
 open_openlogi = "OpenLogi を開く"
 quit_openlogi = "OpenLogi を終了"
 show_main_window = "メインウィンドウを表示"

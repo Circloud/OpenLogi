@@ -106,10 +106,14 @@ pub(super) enum ShortcutMode {
 }
 
 impl ShortcutMode {
-    fn action(self, combo: openlogi_core::binding::KeyCombo) -> Action {
-        match self {
-            Self::Tap => Action::CustomShortcut(combo),
-            Self::Hold => Action::HoldShortcut(combo),
+    fn action(self, chord: openlogi_core::binding::ShortcutChord) -> Action {
+        use openlogi_core::binding::ShortcutChord;
+
+        match (self, chord) {
+            (Self::Tap, ShortcutChord::Key(combo)) => Action::CustomShortcut(combo),
+            (Self::Hold, ShortcutChord::Key(combo)) => Action::HoldShortcut(combo),
+            (Self::Tap, ShortcutChord::Modifiers(mods)) => Action::TapModifier(mods),
+            (Self::Hold, ShortcutChord::Modifiers(mods)) => Action::HoldModifier(mods),
         }
     }
 }
@@ -964,7 +968,7 @@ fn custom_shortcut_editor(
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
-                            match shortcut.parse::<openlogi_core::binding::KeyCombo>() {
+                            match shortcut.parse::<openlogi_core::binding::ShortcutChord>() {
                                 Ok(combo) => (on_pick)(mode.action(combo), window, cx),
                                 Err(_) => view.update(cx, |view, cx| {
                                     view.edit_picker_drafts(|drafts| {

@@ -1,10 +1,8 @@
 //! The virtual HID keyboard synthesized keys type on, as the agent holds and
 //! reports it.
 //!
-//! Only macOS has one ([`openlogi_inject::VirtualKeyboard`]). Elsewhere the
-//! device type is uninhabited, the status is
-//! [`VirtualKeyboardStatus::Unsupported`] and [`VirtualKeyboard::lost`]
-//! never resolves, so the run loop needs no platform branches.
+//! macOS owns its IOKit device here. Windows owns its transport alongside
+//! the keyboard output router so a release cannot cross a backend change.
 
 use std::time::Duration;
 
@@ -40,6 +38,9 @@ impl VirtualKeyboard {
 
     /// Whether synthesized keys type on the device now.
     pub(crate) fn status(&self) -> VirtualKeyboardStatus {
+        if cfg!(target_os = "windows") {
+            return windows_status();
+        }
         if self.device.as_ref().is_some_and(is_active) {
             VirtualKeyboardStatus::Active
         } else if cfg!(target_os = "macos") {
@@ -67,6 +68,8 @@ impl VirtualKeyboard {
     pub(crate) fn release(mut self) {
         // An assignment, not `drop`: off macOS there is nothing to drop.
         self.device = None;
+        #[cfg(target_os = "windows")]
+        openlogi_inject::configure_windows_hid_keyboard(false);
     }
 }
 
@@ -88,6 +91,62 @@ fn is_active(device: &Device) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn is_active(device: &Device) -> bool {
     match *device {}
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn configure_windows(
+    enabled: bool,
+    observable: &openlogi_agent_core::observable::ObservableState,
+) {
+    openlogi_inject::configure_windows_hid_keyboard(enabled);
+    publish_windows_status(observable);
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn start_windows_helper(
+    observable: std::sync::Arc<openlogi_agent_core::observable::ObservableState>,
+) {
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = openlogi_inject::activate_windows_hid_keyboard() {
+            tracing::warn!(%error, "could not activate the Windows virtual keyboard");
+        }
+        publish_windows_status(&observable);
+    });
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn watch_windows_status(
+    observable: std::sync::Arc<openlogi_agent_core::observable::ObservableState>,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(CHECK_PERIOD);
+        loop {
+            tick.tick().await;
+            publish_windows_status(&observable);
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn publish_windows_status(observable: &openlogi_agent_core::observable::ObservableState) {
+    observable.set_virtual_keyboard(windows_status());
+}
+
+#[cfg(target_os = "windows")]
+fn windows_status() -> VirtualKeyboardStatus {
+    use openlogi_inject::{WindowsKeyboardStatus, windows_hid_keyboard_status};
+
+    match windows_hid_keyboard_status() {
+        WindowsKeyboardStatus::Disabled => VirtualKeyboardStatus::Unsupported,
+        WindowsKeyboardStatus::Unavailable => VirtualKeyboardStatus::Unavailable,
+        WindowsKeyboardStatus::Active => VirtualKeyboardStatus::Active,
+        WindowsKeyboardStatus::Starting => VirtualKeyboardStatus::Starting,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+const fn windows_status() -> VirtualKeyboardStatus {
+    VirtualKeyboardStatus::Unsupported
 }
 
 #[cfg(test)]

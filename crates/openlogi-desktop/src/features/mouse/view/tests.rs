@@ -255,6 +255,7 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     view.read_with(cx, |view, _| {
         assert_eq!(picker_drafts(view).shortcut_mode, ShortcutMode::Tap);
     });
+    click_picker_control(cx, "inspector-current-action");
     cx.update(|window, cx| {
         view.read(cx)
             .action_search
@@ -266,6 +267,38 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     click_picker_control(cx, "inspector-action-Copy");
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_forward_binding(cx, &Action::Copy);
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn action_picker_commits_sided_modifier_only_tap_and_hold(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-action-custom-shortcut-input");
+    cx.simulate_input("right control");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    assert_forward_binding(cx, &Action::TapModifier("RightCtrl".parse().unwrap()));
+
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-action-shortcut-hold");
+    click_picker_control(cx, "inspector-action-custom-shortcut-input");
+    cx.simulate_input("Left Ctrl+Right Alt");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    assert_forward_binding(
+        cx,
+        &Action::HoldModifier("LeftCtrl+RightAlt".parse().unwrap()),
+    );
 
     drop(view);
     cx.update(|window, _| window.remove_window());

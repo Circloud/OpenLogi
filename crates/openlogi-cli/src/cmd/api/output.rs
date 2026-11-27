@@ -72,6 +72,7 @@ pub(super) fn virtual_keyboard(status: VirtualKeyboardStatus) -> &'static str {
         VirtualKeyboardStatus::Unsupported => "unsupported",
         VirtualKeyboardStatus::Unavailable => "unavailable",
         VirtualKeyboardStatus::Active => "active",
+        VirtualKeyboardStatus::Starting => "starting",
     }
 }
 

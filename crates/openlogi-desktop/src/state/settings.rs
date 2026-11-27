@@ -57,6 +57,39 @@ impl AppState {
         self.persist_and_reload("show-in-menu-bar setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist the global Windows keyboard backend preference. A failed
+    /// device connection keeps this preference so the agent stops sending
+    /// software keyboard events until the user turns it off.
+    #[cfg(target_os = "windows")]
+    pub fn commit_windows_hid_keyboard(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.windows_hid_keyboard != enabled {
+            self.config
+                .edit(|config| config.app_settings.windows_hid_keyboard = enabled);
+            self.persist_and_reload_request(
+                "Windows virtual keyboard",
+                crate::services::ipc::ReloadConfig {
+                    activate_windows_hid_keyboard: enabled,
+                    ..Default::default()
+                },
+            );
+        }
+        StateEvent::SettingsChanged.into()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn retry_windows_hid_keyboard(&mut self) -> StateEvents {
+        if self.config.app_settings.windows_hid_keyboard {
+            self.persist_and_reload_request(
+                "retry Windows virtual keyboard",
+                crate::services::ipc::ReloadConfig {
+                    activate_windows_hid_keyboard: true,
+                    ..Default::default()
+                },
+            );
+        }
+        StateEvent::SettingsChanged.into()
+    }
+
     /// Toggle the opt-in update check and persist it. No immediate side effect
     /// beyond the next launch reading the new value. An already-set value
     /// writes nothing and is still reported.

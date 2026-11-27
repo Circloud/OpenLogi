@@ -29,6 +29,8 @@ mod pairing;
 mod resume_linux;
 #[cfg(target_os = "windows")]
 mod resume_windows;
+#[cfg(target_os = "windows")]
+mod windows_hid_install;
 // The shared locale catalogs live in `openlogi-ui`; the negotiation that picks
 // one is `openlogi_core::locale`. `t!` resolves against a backend each binary
 // generates itself, hence the relative path — see
@@ -54,6 +56,15 @@ use openlogi_core::config::Config;
 use tracing::{info, warn};
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if let Some(result) = openlogi_inject::windows_hid_keyboard_helper(windows_hid_install::install)
+    {
+        if let Err(error) = result {
+            eprintln!("Windows HID helper: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // A probe instance answers and leaves before any agent machinery — log,
     // singleton lock, devices — starts.
     #[cfg(target_os = "macos")]

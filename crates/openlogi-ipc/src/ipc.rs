@@ -194,7 +194,11 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: shortcut and bare-modifier sets carry left and right physical
+///      modifiers, with the legacy bits retaining their original meanings.
+///      `Action::TapModifier` appended for bare-modifier taps.
+///      `activate_windows_hid_keyboard` and its `Starting` status appended.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -255,7 +259,7 @@ pub enum SecureInput {
 /// ignored by some apps and system shortcuts. Variants are append-only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VirtualKeyboardStatus {
-    /// Linux and Windows, which inject keys through their own interfaces.
+    /// No active virtual keyboard capability, including Windows with HID disabled.
     #[default]
     Unsupported,
     /// macOS without the device: the agent may not create one (a build
@@ -263,8 +267,10 @@ pub enum VirtualKeyboardStatus {
     /// not armed yet, or removed it after it rejected a report. Keys are
     /// posted as `CGEvent`s.
     Unavailable,
-    /// macOS, and synthesized keys type on the device.
+    /// Synthesized keys type on the device.
     Active,
+    /// Windows is starting the session's elevated keyboard helper.
+    Starting,
 }
 
 /// Agent health the GUI surfaces: the Accessibility gate, whether the hook is
@@ -1263,4 +1269,6 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// User-requested activation of the Windows virtual keyboard for this session.
+    async fn activate_windows_hid_keyboard();
 }

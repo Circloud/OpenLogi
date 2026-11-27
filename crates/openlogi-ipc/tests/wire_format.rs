@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -497,6 +497,8 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("Cmd+L"), "010f");
     assert_wire(&combo("Super+L"), "100f");
     assert_wire(&combo("Insert"), "0049");
+    assert_wire(&combo("RightCtrl+Space"), "402c");
+    assert_wire(&combo("RightAlt+Space"), "fb00012c");
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
@@ -508,6 +510,9 @@ fn hold_modifier_bits() {
     use openlogi_core::binding::Action;
     let ctrl_shift = "Ctrl+Shift".parse().expect("valid modifier set");
     assert_wire(&Action::HoldModifier(ctrl_shift), "3d06");
+    let sided = "LeftCtrl+RightAlt".parse().expect("valid sided modifiers");
+    assert_wire(&Action::HoldModifier(sided), "3dfb2001");
+    assert_wire(&Action::TapModifier(sided), "41fb2001");
 }
 
 /// The Easy-Switch channel actions are unit variants appended after
@@ -592,6 +597,7 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
     assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    assert_wire(&AgentRequest::ActivateWindowsHidKeyboard {}, "3a");
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");
@@ -681,6 +687,7 @@ fn agent_status() {
     assert_wire(&VirtualKeyboardStatus::Unsupported, "00");
     assert_wire(&VirtualKeyboardStatus::Unavailable, "01");
     assert_wire(&VirtualKeyboardStatus::Active, "02");
+    assert_wire(&VirtualKeyboardStatus::Starting, "03");
 }
 
 #[test]

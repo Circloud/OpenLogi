@@ -309,9 +309,10 @@ fn modifier_bits(flags: CGEventFlags) -> u8 {
         .fold(0, |bits, (_, bit)| bits | bit)
 }
 
-/// The `CGEvent` flags of the modifier bitmap `bits`, the inverse of
-/// [`modifier_bits`].
+/// Both sides contribute the same aggregate event flag, while the event's
+/// virtual keycode preserves which side it presses.
 fn modifier_flags(bits: u8) -> CGEventFlags {
+    let bits = bits | (bits >> 4);
     MODIFIER_FLAGS
         .into_iter()
         .filter(|&(_, bit)| bits & bit != 0)

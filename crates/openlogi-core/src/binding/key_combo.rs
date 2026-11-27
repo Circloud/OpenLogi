@@ -6,7 +6,7 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
-use super::modifiers::Modifiers;
+use super::modifiers::{BareModifiers, Modifiers};
 
 /// USB HID keyboard usage supported by custom shortcuts.
 ///
@@ -134,7 +134,7 @@ pub struct KeyCombo {
 
 #[derive(Serialize, Deserialize)]
 struct KeyComboWire {
-    modifiers: u8,
+    modifiers: u16,
     key: KeyboardUsage,
 }
 
@@ -279,10 +279,41 @@ pub enum KeyComboParseError {
     UnknownToken(String),
     /// Serialized modifier bits contain an unknown flag.
     #[error("unsupported shortcut modifier bits: {0:#04x}")]
-    InvalidModifiers(u8),
+    InvalidModifiers(u16),
+}
+
+/// The keys to send together in either a tap or a hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutChord {
+    /// A regular key with zero or more modifiers.
+    Key(KeyCombo),
+    /// One or more modifiers with no regular key.
+    Modifiers(BareModifiers),
+}
+
+impl ShortcutChord {
+    /// Canonical label for saving or displaying the chord.
+    #[must_use]
+    pub fn rendered_label(&self) -> String {
+        match self {
+            Self::Key(combo) => combo.rendered_label(),
+            Self::Modifiers(modifiers) => modifiers.rendered_label(),
+        }
+    }
 }
 
 impl FromStr for KeyCombo {
+    type Err = KeyComboParseError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        match input.parse::<ShortcutChord>()? {
+            ShortcutChord::Key(combo) => Ok(combo),
+            ShortcutChord::Modifiers(_) => Err(KeyComboParseError::MissingKey),
+        }
+    }
+}
+
+impl FromStr for ShortcutChord {
     type Err = KeyComboParseError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
@@ -307,10 +338,13 @@ impl FromStr for KeyCombo {
             }
             key = Some(parse_key(token)?);
         }
-        let Some(key) = key else {
-            return Err(KeyComboParseError::MissingKey);
-        };
-        Ok(Self { modifiers, key })
+        if let Some(key) = key {
+            Ok(Self::Key(KeyCombo { modifiers, key }))
+        } else {
+            BareModifiers::new(modifiers)
+                .map(Self::Modifiers)
+                .ok_or(KeyComboParseError::Empty)
+        }
     }
 }
 
@@ -519,6 +553,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_standalone_and_combined_modifiers_without_ordinary_keys() {
+        for (text, label) in [
+            ("CTRL", "Ctrl"),
+            ("RightControl", "RightCtrl"),
+            ("LeftCtrl + RightCtrl", "LeftCtrl+RightCtrl"),
+            ("right alt + left control", "LeftCtrl+RightAlt"),
+        ] {
+            let chord = text.parse::<ShortcutChord>().expect("valid shortcut");
+            assert!(matches!(chord, ShortcutChord::Modifiers(_)));
+            assert_eq!(chord.rendered_label(), label);
+            assert_eq!(label.parse(), Ok(chord));
+        }
+    }
+
+    #[test]
+    fn parses_and_renders_sided_modifiers_with_an_ordinary_key() {
+        let chord = "right control + LeftShift + Space"
+            .parse::<KeyCombo>()
+            .expect("valid sided shortcut");
+        assert_eq!(
+            chord.modifiers(),
+            Modifiers::RIGHT_CONTROL | Modifiers::LEFT_SHIFT
+        );
+        assert_eq!(chord.rendered_label(), "RightCtrl+LeftShift+Space");
+        assert_eq!(chord.rendered_label().parse(), Ok(chord));
+    }
+
+    #[test]
     fn rejects_missing_multiple_and_unknown_keys() {
         assert_eq!(
             "Cmd+Shift".parse::<KeyCombo>(),
@@ -608,10 +670,10 @@ mod tests {
         );
         assert_eq!(
             KeyCombo::try_from(KeyComboWire {
-                modifiers: 128,
+                modifiers: 0x8000,
                 key: KeyboardUsage::try_from(0x04).expect("0x04 is a valid keyboard usage"),
             }),
-            Err(KeyComboParseError::InvalidModifiers(128))
+            Err(KeyComboParseError::InvalidModifiers(0x8000))
         );
     }
 
@@ -622,13 +684,12 @@ mod tests {
             shortcut: KeyCombo,
         }
 
-        for label in ["Cmd+Shift+P".to_string()]
-            .into_iter()
-            .chain((0x54..=0x63).chain([0x67]).map(|code| {
-                let key = KeyboardUsage::try_new(code).expect("keypad usage");
-                format!("Ctrl+Alt+Shift+{}", key.label())
-            }))
-        {
+        let labels = ["Cmd+Shift+P", "RightCtrl+Space"].map(str::to_string);
+        let keypad_labels = (0x54..=0x63).chain([0x67]).map(|code| {
+            let key = KeyboardUsage::try_new(code).expect("keypad usage");
+            format!("Ctrl+Alt+Shift+{}", key.label())
+        });
+        for label in labels.into_iter().chain(keypad_labels) {
             let combo = label.parse::<KeyCombo>().expect("valid shortcut failed");
             let wrapper = Wrapper { shortcut: combo };
             let encoded = toml::to_string(&wrapper).expect("shortcut serialization failed");

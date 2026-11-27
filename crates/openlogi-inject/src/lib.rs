@@ -14,3 +14,9 @@ pub use inject::{
 pub use inject::action_device_path;
 #[cfg(target_os = "macos")]
 pub use inject::{VirtualKeyboard, is_virtual_keyboard_product, prepare_menu_shortcuts};
+
+#[cfg(target_os = "windows")]
+pub use inject::{
+    WindowsKeyboardStatus, activate_windows_hid_keyboard, configure_windows_hid_keyboard,
+    windows_hid_keyboard_helper, windows_hid_keyboard_status,
+};

@@ -118,6 +118,10 @@ const KEYS: &[(u8, u16)] = &[
     (0xe1, 0x38), // Left Shift
     (0xe2, 0x3a), // Left Option
     (0xe3, 0x37), // Left Command
+    (0xe4, 0x3e), // Right Control
+    (0xe5, 0x3c), // Right Shift
+    (0xe6, 0x3d), // Right Option
+    (0xe7, 0x36), // Right Command
 ];
 
 fn keys() -> impl Iterator<Item = (u8, u16)> {

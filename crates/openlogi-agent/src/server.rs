@@ -116,6 +116,8 @@ impl AgentServer {
             Ok((config, file)) => {
                 let revision = file.revision();
                 let launch_at_login = config.app_settings.launch_at_login;
+                #[cfg(target_os = "windows")]
+                let windows_hid_keyboard = config.app_settings.windows_hid_keyboard;
                 #[cfg(target_os = "macos")]
                 let app_icon = config.app_settings.app_icon;
                 #[cfg(target_os = "macos")]
@@ -135,6 +137,8 @@ impl AgentServer {
                 }
                 self.observable.set_config_revision(revision);
                 self.dispatcher.cancel_all_buttons();
+                #[cfg(target_os = "windows")]
+                crate::virtual_keyboard::configure_windows(windows_hid_keyboard, &self.observable);
                 // The GUI's launch-at-login toggle reaches us through this
                 // reload, so re-reconcile the autostart from the new config.
                 crate::autostart::reconcile(launch_at_login);
@@ -179,6 +183,11 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
               future off a dozen of them with `std::future::ready`"
 )]
 impl Agent for AgentServer {
+    async fn activate_windows_hid_keyboard(self, _: Context) {
+        #[cfg(target_os = "windows")]
+        crate::virtual_keyboard::start_windows_helper(self.observable);
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

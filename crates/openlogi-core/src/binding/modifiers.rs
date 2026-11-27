@@ -13,11 +13,11 @@ use thiserror::Error;
 bitflags::bitflags! {
     /// A set of keyboard modifiers, possibly empty.
     ///
-    /// Crosses the agent↔GUI IPC as one byte — changes to the layout require
+    /// The flags cross the agent↔GUI IPC as a varint — changes to the layout require
     /// a `PROTOCOL_VERSION` bump (guarded by
     /// `openlogi-ipc/tests/wire_format.rs`).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct Modifiers: u8 {
+    pub struct Modifiers: u16 {
         /// Command, the cross-platform primary modifier: Command on macOS,
         /// Control on Linux and Windows.
         const COMMAND = 1 << 0;
@@ -31,6 +31,27 @@ bitflags::bitflags! {
         /// the Windows key, `KEY_LEFTMETA` on Linux. Unlike
         /// [`Self::COMMAND`], it never becomes Control.
         const SUPER = 1 << 4;
+        /// The physical left Control key.
+        const LEFT_CONTROL = 1 << 5;
+        /// The physical right Control key.
+        const RIGHT_CONTROL = 1 << 6;
+        /// The physical left Alt (Option on macOS) key.
+        const LEFT_ALT = 1 << 7;
+        /// The physical right Alt (Option on macOS) key.
+        const RIGHT_ALT = 1 << 8;
+        /// The physical left Shift key.
+        const LEFT_SHIFT = 1 << 9;
+        /// The physical right Shift key.
+        const RIGHT_SHIFT = 1 << 10;
+        /// The physical left logo (Command on macOS) key.
+        const LEFT_SUPER = 1 << 11;
+        /// The physical right logo (Command on macOS) key.
+        const RIGHT_SUPER = 1 << 12;
+        /// The flags that request a specific physical side.
+        const SIDED = Self::LEFT_CONTROL.bits() | Self::RIGHT_CONTROL.bits()
+            | Self::LEFT_ALT.bits() | Self::RIGHT_ALT.bits()
+            | Self::LEFT_SHIFT.bits() | Self::RIGHT_SHIFT.bits()
+            | Self::LEFT_SUPER.bits() | Self::RIGHT_SUPER.bits();
     }
 }
 
@@ -44,6 +65,20 @@ impl Modifiers {
             "shift" => Some(Self::SHIFT),
             "ctrl" | "control" => Some(Self::CONTROL),
             "alt" | "option" => Some(Self::OPTION),
+            "leftctrl" | "left ctrl" | "leftcontrol" | "left control" => Some(Self::LEFT_CONTROL),
+            "rightctrl" | "right ctrl" | "rightcontrol" | "right control" => {
+                Some(Self::RIGHT_CONTROL)
+            }
+            "leftalt" | "left alt" | "leftoption" | "left option" => Some(Self::LEFT_ALT),
+            "rightalt" | "right alt" | "rightoption" | "right option" => Some(Self::RIGHT_ALT),
+            "leftshift" | "left shift" => Some(Self::LEFT_SHIFT),
+            "rightshift" | "right shift" => Some(Self::RIGHT_SHIFT),
+            "leftsuper" | "left super" | "leftwin" | "left win" | "leftmeta" | "left meta"
+            | "leftcmd" | "left cmd" | "leftcommand" | "left command" => Some(Self::LEFT_SUPER),
+            "rightsuper" | "right super" | "rightwin" | "right win" | "rightmeta"
+            | "right meta" | "rightcmd" | "right cmd" | "rightcommand" | "right command" => {
+                Some(Self::RIGHT_SUPER)
+            }
             _ => None,
         }
     }
@@ -51,20 +86,24 @@ impl Modifiers {
     /// Canonical user-facing label, or `None` for the empty set.
     pub(super) fn rendered_label(self) -> Option<String> {
         let mut parts = Vec::new();
-        if self.contains(Self::COMMAND) {
-            parts.push("Cmd");
-        }
-        if self.contains(Self::SUPER) {
-            parts.push("Super");
-        }
-        if self.contains(Self::CONTROL) {
-            parts.push("Ctrl");
-        }
-        if self.contains(Self::OPTION) {
-            parts.push("Alt");
-        }
-        if self.contains(Self::SHIFT) {
-            parts.push("Shift");
+        for (modifier, label) in [
+            (Self::COMMAND, "Cmd"),
+            (Self::SUPER, "Super"),
+            (Self::LEFT_SUPER, "LeftSuper"),
+            (Self::RIGHT_SUPER, "RightSuper"),
+            (Self::CONTROL, "Ctrl"),
+            (Self::LEFT_CONTROL, "LeftCtrl"),
+            (Self::RIGHT_CONTROL, "RightCtrl"),
+            (Self::OPTION, "Alt"),
+            (Self::LEFT_ALT, "LeftAlt"),
+            (Self::RIGHT_ALT, "RightAlt"),
+            (Self::SHIFT, "Shift"),
+            (Self::LEFT_SHIFT, "LeftShift"),
+            (Self::RIGHT_SHIFT, "RightShift"),
+        ] {
+            if self.contains(modifier) {
+                parts.push(label);
+            }
         }
         (!parts.is_empty()).then(|| parts.join("+"))
     }
@@ -75,7 +114,7 @@ impl Modifiers {
 ///
 /// Never empty, so a binding cannot hold nothing. Human-readable formats store
 /// the canonical label (`"Ctrl+Shift"`); binary IPC stores the validated
-/// [`Modifiers`] byte.
+/// [`Modifiers`] bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BareModifiers(Modifiers);
 
@@ -90,13 +129,23 @@ pub enum BareModifiersParseError {
     UnknownToken(String),
     /// Serialized bits contain an unknown flag.
     #[error("unsupported modifier bits: {0:#04x}")]
-    InvalidBits(u8),
+    InvalidBits(u16),
     /// The serialized set is empty.
     #[error("modifier binding must contain at least one modifier")]
     NoModifiers,
 }
 
 impl BareModifiers {
+    /// A set with at least one modifier.
+    #[must_use]
+    pub const fn new(modifiers: Modifiers) -> Option<Self> {
+        if modifiers.is_empty() {
+            None
+        } else {
+            Some(Self(modifiers))
+        }
+    }
+
     /// The held modifiers, never empty.
     #[must_use]
     pub const fn modifiers(self) -> Modifiers {
@@ -111,7 +160,7 @@ impl BareModifiers {
 }
 
 #[derive(Serialize, Deserialize)]
-struct BareModifiersWire(u8);
+struct BareModifiersWire(u16);
 
 impl TryFrom<BareModifiersWire> for BareModifiers {
     type Error = BareModifiersParseError;
@@ -119,10 +168,7 @@ impl TryFrom<BareModifiersWire> for BareModifiers {
     fn try_from(value: BareModifiersWire) -> Result<Self, Self::Error> {
         let modifiers =
             Modifiers::from_bits(value.0).ok_or(BareModifiersParseError::InvalidBits(value.0))?;
-        if modifiers.is_empty() {
-            return Err(BareModifiersParseError::NoModifiers);
-        }
-        Ok(Self(modifiers))
+        Self::new(modifiers).ok_or(BareModifiersParseError::NoModifiers)
     }
 }
 
@@ -212,6 +258,19 @@ mod tests {
     }
 
     #[test]
+    fn bare_modifiers_preserve_both_sides_in_a_combination() {
+        let binding = "right control+Left Option+Right Win"
+            .parse::<BareModifiers>()
+            .expect("valid sided modifiers");
+        assert_eq!(
+            binding.modifiers(),
+            Modifiers::RIGHT_CONTROL | Modifiers::LEFT_ALT | Modifiers::RIGHT_SUPER
+        );
+        assert_eq!(binding.rendered_label(), "RightSuper+RightCtrl+LeftAlt");
+        assert_eq!(binding.rendered_label().parse(), Ok(binding));
+    }
+
+    #[test]
     fn bare_modifiers_reject_empty_ordinary_keys_and_unknown_tokens() {
         assert_eq!(
             "".parse::<BareModifiers>(),
@@ -230,8 +289,8 @@ mod tests {
     #[test]
     fn bare_modifiers_wire_rejects_unknown_bits_and_zero() {
         assert_eq!(
-            BareModifiers::try_from(BareModifiersWire(128)),
-            Err(BareModifiersParseError::InvalidBits(128))
+            BareModifiers::try_from(BareModifiersWire(0x8000)),
+            Err(BareModifiersParseError::InvalidBits(0x8000))
         );
         assert_eq!(
             BareModifiers::try_from(BareModifiersWire(0)),
@@ -245,10 +304,15 @@ mod tests {
         struct Wrapper {
             hold: BareModifiers,
         }
-        let hold = "Ctrl+Shift".parse::<BareModifiers>().expect("valid");
-        let wrapper = Wrapper { hold };
-        let encoded = toml::to_string(&wrapper).expect("serialization");
-        assert_eq!(encoded, "hold = \"Ctrl+Shift\"\n");
-        assert_eq!(toml::from_str::<Wrapper>(&encoded), Ok(wrapper));
+        for (input, canonical) in [
+            ("Ctrl+Shift", "Ctrl+Shift"),
+            ("left control+Right Alt", "LeftCtrl+RightAlt"),
+        ] {
+            let hold = input.parse::<BareModifiers>().expect("valid");
+            let wrapper = Wrapper { hold };
+            let encoded = toml::to_string(&wrapper).expect("serialization");
+            assert_eq!(encoded, format!("hold = \"{canonical}\"\n"));
+            assert_eq!(toml::from_str::<Wrapper>(&encoded), Ok(wrapper));
+        }
     }
 }

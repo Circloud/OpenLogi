@@ -439,12 +439,14 @@ impl OwedReloads {
             chosen,
             revision,
             contexts,
+            activate_windows_hid_keyboard,
         } = reload;
         let owed = self.save.get_or_insert_with(|| ReloadConfig {
             contexts: Vec::new(),
             ..Default::default()
         });
         owed.revision = revision;
+        owed.activate_windows_hid_keyboard |= activate_windows_hid_keyboard;
         for context in contexts {
             match owed
                 .contexts

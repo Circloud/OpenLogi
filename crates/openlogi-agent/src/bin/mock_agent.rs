@@ -1002,6 +1002,8 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
               the real server impl, which is the point of the mock"
 )]
 impl Agent for MockAgent {
+    async fn activate_windows_hid_keyboard(self, _: Context) {}
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

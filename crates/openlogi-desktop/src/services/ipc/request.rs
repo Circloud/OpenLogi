@@ -706,6 +706,7 @@ pub struct ReloadConfig {
     /// file at another revision as edited after the save.
     pub revision: ConfigRevision,
     pub(crate) contexts: Vec<SavedReloadContext>,
+    pub(crate) activate_windows_hid_keyboard: bool,
 }
 
 /// An acknowledgement recipient and the saved revision it needs confirmed.
@@ -756,6 +757,7 @@ impl Default for ReloadConfig {
             chosen: Vec::new(),
             revision: ConfigRevision::default(),
             contexts: vec![SavedReloadContext::General],
+            activate_windows_hid_keyboard: false,
         }
     }
 }
@@ -801,9 +803,16 @@ impl Request for ReloadConfig {
             revision: self.revision,
             chosen: self.chosen.clone(),
         };
-        client
+        let result = client
             .reload_saved_config_with_verdict(context::current(), saved)
-            .await
+            .await?;
+        if self.activate_windows_hid_keyboard && matches!(result, Ok(SavedConfigVerdict::Accepted))
+        {
+            client
+                .activate_windows_hid_keyboard(context::current())
+                .await?;
+        }
+        Ok(result)
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {

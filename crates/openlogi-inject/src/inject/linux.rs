@@ -44,8 +44,9 @@ pub(super) fn execute(action: &Action) {
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
         Effect::Click(button) => click(mouse_button_code(button)),
-        Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
-        Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
+        Effect::Shortcut(shortcut) => super::press_combo(&combo(shortcut)),
+        Effect::Key(combo) | Effect::HeldKey(combo) => super::press_combo(combo),
+        Effect::TapModifier(mods) => super::tap_chord(&super::HeldChordKind::Modifiers(mods)),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
@@ -102,7 +103,7 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 
 /// Press an already-resolved chord: a table lookup from [`combo`] or a
 /// user-recorded [`Action::CustomShortcut`]/`WorkflowStep::PressKey`.
-pub(super) fn press_combo(combo: &KeyCombo) {
+pub(super) fn press_generic_combo(combo: &KeyCombo) {
     let Some(key) = hid_usage_to_linux(combo.key().code()) else {
         tracing::warn!(
             usage = combo.key().code(),
@@ -564,6 +565,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     // Modifiers (KEY_LEFTMETA used by LockScreen Super+L and Hyprland Super+Ctrl+L)
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTCTRL, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_RIGHTMETA,
     // Function keys
     KeyCode::KEY_F1,  KeyCode::KEY_F2,  KeyCode::KEY_F3,  KeyCode::KEY_F4,
     KeyCode::KEY_F5,  KeyCode::KEY_F6,  KeyCode::KEY_F7,  KeyCode::KEY_F8,
@@ -805,6 +807,10 @@ fn held_keycode(key: HeldKey) -> Option<KeyCode> {
         HeldKey::Shift => Some(KeyCode::KEY_LEFTSHIFT),
         HeldKey::Alt => Some(KeyCode::KEY_LEFTALT),
         HeldKey::Super => Some(KeyCode::KEY_LEFTMETA),
+        HeldKey::RightControl => Some(KeyCode::KEY_RIGHTCTRL),
+        HeldKey::RightShift => Some(KeyCode::KEY_RIGHTSHIFT),
+        HeldKey::RightAlt => Some(KeyCode::KEY_RIGHTALT),
+        HeldKey::RightSuper => Some(KeyCode::KEY_RIGHTMETA),
         HeldKey::Key(usage) => {
             let key = hid_usage_to_linux(usage.code());
             if key.is_none() {

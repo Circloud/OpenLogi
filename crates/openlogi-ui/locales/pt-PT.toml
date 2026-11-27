@@ -54,6 +54,12 @@ enable = "Ativar"
 not_now = "Agora não"
 
 [app]
+windows_hid_keyboard = "Use virtual HID keyboard"
+windows_hid_keyboard_description = "Use a virtual keyboard for Windows keyboard actions."
+windows_hid_keyboard_unavailable = "Virtual keyboard unavailable"
+windows_hid_keyboard_retry = "Retry"
+windows_hid_keyboard_starting = "Starting virtual keyboard"
+
 open_openlogi = "Abrir o OpenLogi"
 quit_openlogi = "Sair do OpenLogi"
 show_main_window = "Mostrar a janela principal"

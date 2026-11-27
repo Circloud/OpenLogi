@@ -93,7 +93,7 @@ fn inventory_state(health: InventoryHealth) -> InventoryState {
 const fn virtual_keyboard_state(status: VirtualKeyboardStatus) -> Option<bool> {
     match status {
         VirtualKeyboardStatus::Active => Some(true),
-        VirtualKeyboardStatus::Unavailable => Some(false),
+        VirtualKeyboardStatus::Unavailable | VirtualKeyboardStatus::Starting => Some(false),
         VirtualKeyboardStatus::Unsupported => None,
     }
 }

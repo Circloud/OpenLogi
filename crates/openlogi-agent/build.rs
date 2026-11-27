@@ -12,6 +12,7 @@
     reason = "a build script fails by panicking, so expect — whose message surfaces in the build log — is the idiomatic error path"
 )]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -71,6 +72,7 @@ END
 "#
     );
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    embed_windows_hid_package(&out);
     let rc_path = out.join("openlogi-agent.rc");
     fs::write(&rc_path, rc).expect("write generated .rc into OUT_DIR");
     // manifest_optional: a missing resource compiler downgrades to a cargo
@@ -80,4 +82,47 @@ END
     embed_resource::compile(&rc_path, embed_resource::NONE)
         .manifest_optional()
         .expect("compile Windows resources");
+}
+
+/// Embed the architecture-specific driver package in the Agent. The helper
+/// stages these exact files inside its administrator-only driver staging folder.
+fn embed_windows_hid_package(out: &std::path::Path) {
+    const PACKAGE: &str = "OPENLOGI_WINDOWS_HID_DRIVER_DIR";
+    const TEST: &str = "OPENLOGI_WINDOWS_HID_ALLOW_TEST_CERTIFICATE";
+    const TEST_CERTIFICATE: &str = "OpenLogiHidTest.cer";
+    println!("cargo:rerun-if-env-changed={PACKAGE}");
+    println!("cargo:rerun-if-env-changed={TEST}");
+    let mut source = String::from("const DRIVER_FILES: &[(&str, &[u8])] = &[\n");
+    let mut certificate = String::from("None");
+    if let Some(directory) = env::var_os(PACKAGE).map(PathBuf::from) {
+        for name in [
+            "WinUHidDriver.inf",
+            "WinUHidDriver.dll",
+            "WinUHidDriver.cat",
+        ] {
+            let file = directory.join(name);
+            println!("cargo:rerun-if-changed={}", file.display());
+            fs::copy(file, out.join(name)).expect("copy required WinUHid driver package file");
+            writeln!(source, "    ({name:?}, include_bytes!({name:?})),")
+                .expect("write driver manifest entry");
+        }
+        let test_certificate = directory.join(TEST_CERTIFICATE);
+        println!("cargo:rerun-if-changed={}", test_certificate.display());
+        if test_certificate.is_file() {
+            assert_eq!(
+                env::var(TEST).as_deref(),
+                Ok("1"),
+                "a test root certificate can only be bundled in an explicit test build"
+            );
+            fs::copy(test_certificate, out.join(TEST_CERTIFICATE))
+                .expect("copy WinUHid test certificate");
+            certificate = format!("Some(include_bytes!({TEST_CERTIFICATE:?}))");
+        }
+    }
+    writeln!(
+        source,
+        "];\nconst TEST_CERTIFICATE: Option<&[u8]> = {certificate};"
+    )
+    .expect("write driver certificate entry");
+    fs::write(out.join("windows_hid_payload.rs"), source).expect("write bundled WinUHid manifest");
 }

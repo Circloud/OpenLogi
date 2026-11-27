@@ -622,7 +622,15 @@ and reject a bare modifier string, so this is the shape that binds a button to
 Ctrl, Shift, Alt, Cmd, or Super alone. The held modifier composes with input
 from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
-"Ctrl+Shift"`, using the chord modifier names above.
+"Ctrl+Shift"`. Use `TapModifier = "RightAlt"` to tap one or more
+modifiers without an ordinary key.
+
+Use `LeftCtrl`, `RightCtrl`, `LeftAlt`, `RightAlt`, `LeftShift`, `RightShift`,
+`LeftSuper`, or `RightSuper` to select a physical side. A side can be used on
+its own, with other modifiers, or with an ordinary key as in
+`CustomShortcut = "RightCtrl+Space"`. The platform logo key is Win on Windows,
+Command on macOS, and Super on Linux. Spaced aliases such as `Right Control`
+are also accepted and saved in the compact form.
 
 On macOS the held modifier composes through the virtual HID keyboard that
 release builds type synthesized keys on: a modifier it holds is part of the

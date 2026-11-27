@@ -207,6 +207,10 @@ pub struct AppSettings {
     /// while a window is open). Ignored on Linux.
     #[serde(default = "default_true")]
     pub show_in_menu_bar: bool,
+    /// Send Windows keyboard actions through a virtual HID keyboard. An
+    /// unavailable device does not fall back to software injection.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub windows_hid_keyboard: bool,
     /// Whether the agent installs the OS-level mouse hook (CGEventTap /
     /// exclusive `evdev` grab / `WH_MOUSE_LL`) that intercepts mouse events
     /// for button remapping. `true` (default) keeps remapping active;
@@ -504,6 +508,7 @@ impl Default for AppSettings {
             update_prompt_seen: false,
             update_channel: None,
             show_in_menu_bar: true,
+            windows_hid_keyboard: false,
             capture_mouse_events: true,
             smooth_scroll: false,
             vertical_scroll_sensitivity: VerticalScrollSensitivity::DEFAULT,

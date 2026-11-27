@@ -54,6 +54,12 @@ enable = "啟用"
 not_now = "暫不"
 
 [app]
+windows_hid_keyboard = "使用虛擬 HID 鍵盤"
+windows_hid_keyboard_description = "透過虛擬鍵盤傳送 Windows 鍵盤操作。"
+windows_hid_keyboard_unavailable = "虛擬鍵盤無法使用"
+windows_hid_keyboard_retry = "重試"
+windows_hid_keyboard_starting = "正在啟用虛擬鍵盤"
+
 open_openlogi = "開啟 OpenLogi"
 quit_openlogi = "結束 OpenLogi"
 show_main_window = "顯示主視窗"

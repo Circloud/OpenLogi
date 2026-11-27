@@ -116,8 +116,9 @@ pub(super) fn execute(action: &Action) {
         Effect::Shortcut(shortcut) if MENU_SHORTCUTS.contains(&shortcut) => {
             press_menu_shortcut(&combo(shortcut));
         }
-        Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
-        Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
+        Effect::Shortcut(shortcut) => super::press_combo(&combo(shortcut)),
+        Effect::Key(combo) | Effect::HeldKey(combo) => super::press_combo(combo),
+        Effect::TapModifier(mods) => super::tap_chord(&super::HeldChordKind::Modifiers(mods)),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
@@ -185,7 +186,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
         localized.filter(|shortcut| MenuShortcut::written(combo).as_ref() != Some(shortcut))
     else {
         // Outside the agent, or a layout that keeps the shortcut as written.
-        press_combo(combo);
+        super::press_combo(combo);
         return;
     };
     // The layout remaps the shortcut, so its written keys are another
@@ -271,7 +272,7 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::NextDesktop => next_desktop(),
         NativeAction::ShowDesktop => show_desktop(),
         NativeAction::LaunchpadShow => launchpad(),
-        NativeAction::LockScreen => press_combo(&super::parse_shortcut(LOCK_SCREEN_CHORD)),
+        NativeAction::LockScreen => super::press_combo(&super::parse_shortcut(LOCK_SCREEN_CHORD)),
         NativeAction::Screenshot => screenshot(),
         NativeAction::CaptureRegion => capture_region(),
         // Sleep has no CGEvent equivalent (the WindowServer ignores a
@@ -464,7 +465,7 @@ fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
 
 /// Press a key chord described by a `KeyCombo` modifier bitmask + virtual
 /// keycode. Used by the workflow sequencer's `PressKey` step.
-pub(super) fn press_combo(combo: &KeyCombo) {
+pub(super) fn press_generic_combo(combo: &KeyCombo) {
     // Super is Command on macOS, so it selects a layout's Command layer too.
     let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
         tracing::warn!(
@@ -537,6 +538,10 @@ fn held_key_event(
         HeldKey::Shift => 0x38,
         HeldKey::Alt => 0x3a,
         HeldKey::Control => 0x3b,
+        HeldKey::RightControl => 0x3e,
+        HeldKey::RightShift => 0x3c,
+        HeldKey::RightAlt => 0x3d,
+        HeldKey::RightSuper => 0x36,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
     };
     Some((vk, held_modifier_flags(*modifiers)))
@@ -547,7 +552,12 @@ fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> 
     let mut presses = HELD_KEY_PRESSES
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let resolve = || key_for(usage, modifiers.contains(HeldKey::Command));
+    let resolve = || {
+        key_for(
+            usage,
+            modifiers.contains(HeldKey::Command) || modifiers.contains(HeldKey::RightSuper),
+        )
+    };
     match phase {
         KeyPhase::Down => {
             let vk = resolve()?;
@@ -570,16 +580,16 @@ fn held_key_down(vk: u16) -> bool {
 
 fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
     let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
+    if modifiers.contains(HeldKey::Command) || modifiers.contains(HeldKey::RightSuper) {
         flags |= CGEventFlags::CGEventFlagCommand;
     }
-    if modifiers.contains(HeldKey::Shift) {
+    if modifiers.contains(HeldKey::Shift) || modifiers.contains(HeldKey::RightShift) {
         flags |= CGEventFlags::CGEventFlagShift;
     }
-    if modifiers.contains(HeldKey::Control) {
+    if modifiers.contains(HeldKey::Control) || modifiers.contains(HeldKey::RightControl) {
         flags |= CGEventFlags::CGEventFlagControl;
     }
-    if modifiers.contains(HeldKey::Alt) {
+    if modifiers.contains(HeldKey::Alt) || modifiers.contains(HeldKey::RightAlt) {
         flags |= CGEventFlags::CGEventFlagAlternate;
     }
     flags

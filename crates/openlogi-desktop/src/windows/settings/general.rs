@@ -98,6 +98,9 @@ pub(super) fn general_page(
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
 
+    #[cfg(target_os = "windows")]
+    let group = group.item(windows_hid_keyboard_item());
+
     // Momentum scrolling's app-wide default. A mouse can set its own on its
     // Pointer tab; the card counts those.
     let momentum_group = SettingGroup::new()
@@ -109,6 +112,56 @@ pub(super) fn general_page(
         .resettable(false)
         .group(group)
         .group(momentum_group)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_hid_keyboard_item() -> SettingItem {
+    use super::{Button, h_flex};
+    use gpui_kit::component::switch::Switch;
+    use openlogi_ipc::VirtualKeyboardStatus;
+
+    SettingItem::new(
+        tr!("app.windows_hid_keyboard"),
+        SettingField::render(|_, _, cx| {
+            let state = AppState::try_read(cx);
+            let enabled = state.is_some_and(|s| s.app_settings().windows_hid_keyboard);
+            let status = state
+                .and_then(|s| s.agent_status())
+                .map(|s| s.virtual_keyboard);
+            let available = status == Some(VirtualKeyboardStatus::Active);
+            let starting = status == Some(VirtualKeyboardStatus::Starting);
+            h_flex()
+                .gap_2()
+                .when(enabled && !available, |row| {
+                    row.child(if starting {
+                        tr!("app.windows_hid_keyboard_starting")
+                    } else {
+                        tr!("app.windows_hid_keyboard_unavailable")
+                    })
+                    .when(!starting, |row| {
+                        row.child(
+                            Button::new("retry-windows-hid-keyboard")
+                                .small()
+                                .outline()
+                                .label(tr!("app.windows_hid_keyboard_retry"))
+                                .on_click(|_, _, cx| {
+                                    AppState::apply(cx, AppState::retry_windows_hid_keyboard);
+                                }),
+                        )
+                    })
+                })
+                .child(
+                    Switch::new("windows-hid-keyboard")
+                        .checked(enabled)
+                        .on_change(|enabled, _, cx| {
+                            AppState::apply(cx, |state| {
+                                state.commit_windows_hid_keyboard(*enabled)
+                            });
+                        }),
+                )
+        }),
+    )
+    .description(tr!("app.windows_hid_keyboard_description"))
 }
 
 fn mouse_profile_target_item() -> SettingItem {

@@ -22,6 +22,11 @@ use openlogi_core::scroll::ScrollDelta;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
+#[cfg(target_os = "windows")]
+pub use windows::{
+    WindowsKeyboardStatus, activate_hid as activate_windows_hid_keyboard,
+    windows_hid_keyboard_helper,
+};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -64,6 +69,10 @@ enum HeldKey {
     Control,
     Shift,
     Alt,
+    RightControl,
+    RightShift,
+    RightAlt,
+    RightSuper,
     Key(KeyboardUsage),
 }
 
@@ -85,10 +94,16 @@ enum HeldChordKind {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldChordKind {
-    fn held_keys(&self) -> Vec<HeldKey> {
+    fn held_keys(&self, already_down: &[HeldKey]) -> Vec<HeldKey> {
         match self {
-            Self::Chord(combo, keys) => held_keys(combo, *keys),
-            Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers()),
+            Self::Chord(combo, keys) => {
+                let mut outputs = held_keys_for_modifiers(combo.modifiers(), already_down);
+                if *keys == HeldKeys::WholeChord {
+                    outputs.push(HeldKey::key(combo.key()));
+                }
+                outputs
+            }
+            Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers(), already_down),
         }
     }
 
@@ -152,6 +167,10 @@ impl HeldModifiers {
             HeldKey::Control => Some(1 << 1),
             HeldKey::Shift => Some(1 << 2),
             HeldKey::Alt => Some(1 << 3),
+            HeldKey::RightControl => Some(1 << 4),
+            HeldKey::RightShift => Some(1 << 5),
+            HeldKey::RightAlt => Some(1 << 6),
+            HeldKey::RightSuper => Some(1 << 7),
             HeldKey::Key(_) => None,
         }
     }
@@ -162,6 +181,8 @@ impl HeldModifiers {
 #[derive(Default)]
 struct HeldOutput {
     owners: HashMap<HeldKey, Owned>,
+    #[cfg(target_os = "windows")]
+    generation: u64,
 }
 
 /// A key held chords keep down: how many own it, and who pressed it.
@@ -194,7 +215,7 @@ enum Press {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldOutput {
     /// [`Self::transition_around`] with no key down outside OpenLogi.
-    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    #[cfg(test)]
     fn transition(
         &mut self,
         released: Option<&HeldChordKind>,
@@ -203,25 +224,35 @@ impl HeldOutput {
         self.transition_around(released, pressed, &[])
     }
 
-    /// The edges that release `released` and hold `pressed`, as one
-    /// transition, around the keys `already_down` outside OpenLogi.
-    ///
-    /// A key both chords hold stays down throughout and keeps who pressed it.
-    /// A hold that takes a key in `already_down` from no owner gets no down
-    /// edge for it, and the hold that last releases it gets no up edge (see
-    /// [`Press::AlreadyDown`]).
+    #[cfg(test)]
     fn transition_around(
         &mut self,
         released: Option<&HeldChordKind>,
         pressed: Option<&HeldChordKind>,
         already_down: &[HeldKey],
     ) -> HoldTransition {
-        let tapped = pressed.and_then(HeldChordKind::tapped_key);
-        let released = released.map_or_else(Vec::new, HeldChordKind::held_keys);
-        let pressed = pressed.map_or_else(Vec::new, HeldChordKind::held_keys);
+        let released = released.map_or_else(Vec::new, |kind| kind.held_keys(&[]));
+        let pressed_keys = pressed.map_or_else(Vec::new, |kind| kind.held_keys(already_down));
+        self.transition_keys(
+            &released,
+            &pressed_keys,
+            pressed.and_then(HeldChordKind::tapped_key),
+            already_down,
+        )
+    }
+
+    /// Move ownership between physical keys that were resolved when pressed.
+    /// A key already down outside OpenLogi gets neither a down nor an up edge.
+    fn transition_keys(
+        &mut self,
+        released: &[HeldKey],
+        pressed: &[HeldKey],
+        tapped: Option<HeldKey>,
+        already_down: &[HeldKey],
+    ) -> HoldTransition {
         let before = self.owners.clone();
 
-        for key in &released {
+        for key in released {
             match self.owners.get_mut(key) {
                 Some(owned) if owned.holds > 1 => owned.holds -= 1,
                 Some(_) => {
@@ -230,7 +261,7 @@ impl HeldOutput {
                 None => {}
             }
         }
-        for key in &pressed {
+        for key in pressed {
             self.owners
                 .entry(*key)
                 .and_modify(|owned| owned.holds += 1)
@@ -246,13 +277,15 @@ impl HeldOutput {
 
         HoldTransition {
             up: released
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|key| {
                     !self.owners.contains_key(key) && before.get(key).is_some_and(Owned::posted)
                 })
                 .collect(),
             down: pressed
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|key| {
                     !before.contains_key(key) && self.owners.get(key).is_some_and(Owned::posted)
                 })
@@ -261,6 +294,12 @@ impl HeldOutput {
             // here is another hold keeping that key down. Leave it alone.
             tap: tapped.filter(|key| !self.owners.contains_key(key)),
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn invalidate_windows_holds(&mut self) {
+        self.owners.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Whether a held chord keeps `key` down.
@@ -277,6 +316,10 @@ impl HeldOutput {
             HeldKey::Control,
             HeldKey::Shift,
             HeldKey::Alt,
+            HeldKey::RightControl,
+            HeldKey::RightShift,
+            HeldKey::RightAlt,
+            HeldKey::RightSuper,
         ] {
             modifiers.set(key, self.owners.contains_key(&key));
         }
@@ -288,45 +331,70 @@ impl HeldOutput {
 static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
     LazyLock::new(|| Mutex::new(HeldOutput::default()));
 
+/// Resolve a generic modifier to a key already down, or to its usual left key.
+/// Explicit sides always resolve to their own physical key.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
-    let mut keys = held_keys_for_modifiers(combo.modifiers());
-    if held == HeldKeys::WholeChord {
-        keys.push(HeldKey::key(combo.key()));
-    }
-    keys
-}
+fn held_keys_for_modifiers(mods: Modifiers, already_down: &[HeldKey]) -> Vec<HeldKey> {
+    #[cfg(target_os = "macos")]
+    let logo = (Modifiers::COMMAND | Modifiers::SUPER, HeldKey::Command);
+    #[cfg(not(target_os = "macos"))]
+    let logo = (Modifiers::SUPER, HeldKey::Super);
+    #[cfg(target_os = "macos")]
+    let control = Modifiers::CONTROL;
+    #[cfg(not(target_os = "macos"))]
+    let control = Modifiers::COMMAND | Modifiers::CONTROL;
 
-/// The physical modifier outputs for `mods`, after the per-platform mapping:
-/// Cmd is Control on Linux and Windows, and Super is Command on macOS. Shared
-/// by chords and bare-modifier holds, so both resolve a modifier to the same
-/// owner. Emits no [`HeldKey::Key`], so a modifier-only hold cannot own an
-/// ordinary key and therefore cannot release one a concurrent chord still
-/// holds.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
     let mut keys = Vec::with_capacity(4);
+    let logo_keys = (
+        logo.0,
+        Modifiers::LEFT_SUPER,
+        Modifiers::RIGHT_SUPER,
+        logo.1,
+        HeldKey::RightSuper,
+    );
+    let families = [
+        (
+            control,
+            Modifiers::LEFT_CONTROL,
+            Modifiers::RIGHT_CONTROL,
+            HeldKey::Control,
+            HeldKey::RightControl,
+        ),
+        (
+            Modifiers::SHIFT,
+            Modifiers::LEFT_SHIFT,
+            Modifiers::RIGHT_SHIFT,
+            HeldKey::Shift,
+            HeldKey::RightShift,
+        ),
+        (
+            Modifiers::OPTION,
+            Modifiers::LEFT_ALT,
+            Modifiers::RIGHT_ALT,
+            HeldKey::Alt,
+            HeldKey::RightAlt,
+        ),
+    ];
     #[cfg(target_os = "macos")]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::SUPER) {
-        keys.push(HeldKey::Command);
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::CONTROL) {
-        keys.push(HeldKey::Control);
-    }
-    #[cfg(target_os = "macos")]
-    if mods.contains(Modifiers::CONTROL) {
-        keys.push(HeldKey::Control);
-    }
-    if mods.contains(Modifiers::SHIFT) {
-        keys.push(HeldKey::Shift);
-    }
-    if mods.contains(Modifiers::OPTION) {
-        keys.push(HeldKey::Alt);
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if mods.contains(Modifiers::SUPER) {
-        keys.push(HeldKey::Super);
+    let families = std::iter::once(logo_keys).chain(families);
+    #[cfg(not(target_os = "macos"))]
+    let families = families.into_iter().chain(std::iter::once(logo_keys));
+
+    for (generic, left_flag, right_flag, left, right) in families {
+        if mods.intersects(left_flag | right_flag) {
+            if mods.contains(left_flag) {
+                keys.push(left);
+            }
+            if mods.contains(right_flag) {
+                keys.push(right);
+            }
+        } else if mods.intersects(generic) {
+            if already_down.contains(&left) || !already_down.contains(&right) {
+                keys.push(left);
+            } else {
+                keys.push(right);
+            }
+        }
     }
     keys
 }
@@ -388,7 +456,7 @@ fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
         match step {
             WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+            WorkflowStep::PressKey(combo) => press_combo(combo),
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
             }
@@ -525,31 +593,70 @@ pub fn set_desktop_switch(switch: DesktopSwitch) {
 /// chord and a modifier set stays down until the last holder releases it.
 #[must_use = "dropping the held chord immediately releases its synthetic output"]
 pub struct HeldChord {
-    kind: HeldChordKind,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    outputs: Vec<HeldKey>,
+    #[cfg(target_os = "windows")]
+    generation: u64,
 }
 
 impl HeldChord {
+    fn start(kind: &HeldChordKind) -> Self {
+        let mut held = Self {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            outputs: Vec::new(),
+            #[cfg(target_os = "windows")]
+            generation: 0,
+        };
+        held.set(Some(kind));
+        held
+    }
+
+    fn set(&mut self, kind: Option<&HeldChordKind>) {
+        cfg_select! {
+            any(target_os = "macos", target_os = "linux", target_os = "windows") => {
+                let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+                #[cfg(target_os = "windows")]
+                if self.generation != output.generation {
+                    self.outputs.clear();
+                    self.generation = output.generation;
+                }
+                let already_down = already_down_modifiers(&output);
+                let next = kind.map_or_else(Vec::new, |kind| kind.held_keys(&already_down));
+                let previous = std::mem::replace(&mut self.outputs, next);
+                apply_hold_transition(
+                    &mut output,
+                    &previous,
+                    &self.outputs,
+                    kind.and_then(HeldChordKind::tapped_key),
+                    &already_down,
+                );
+            }
+            _ => {
+                let _ = kind;
+                tracing::warn!("held shortcut output unsupported on this platform");
+            }
+        }
+    }
+
     /// Replace this held chord without releasing physical keys shared by both.
     ///
     /// A replacement is a fresh hold of `combo`, so a
     /// [`HeldKeys::ModifiersOnly`] replacement taps its ordinary key the same
     /// way the original press did.
     pub fn replace(&mut self, combo: &KeyCombo, keys: HeldKeys) {
-        let old = std::mem::replace(&mut self.kind, HeldChordKind::Chord(combo.clone(), keys));
-        hold_transition(Some(&old), Some(&self.kind));
+        self.set(Some(&HeldChordKind::Chord(combo.clone(), keys)));
     }
 
     /// Replace this hold with a bare-modifier set, preserving outputs shared
     /// by both.
     pub fn replace_modifier(&mut self, mods: BareModifiers) {
-        let old = std::mem::replace(&mut self.kind, HeldChordKind::Modifiers(mods));
-        hold_transition(Some(&old), Some(&self.kind));
+        self.set(Some(&HeldChordKind::Modifiers(mods)));
     }
 }
 
 impl Drop for HeldChord {
     fn drop(&mut self) {
-        hold_transition(Some(&self.kind), None);
+        self.set(None);
     }
 }
 
@@ -568,13 +675,7 @@ impl Drop for HeldChord {
 /// Keep the returned [`HeldChord`] until the physical press ends. Prefer
 /// [`execute`] when the caller does not own a matching terminal event.
 pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
-    // Construct the owner before posting the edge so unwinding from the
-    // platform backend still balances any ownership transition it completed.
-    let held = HeldChord {
-        kind: HeldChordKind::Chord(combo.clone(), keys),
-    };
-    hold_transition(None, Some(&held.kind));
-    held
+    HeldChord::start(&HeldChordKind::Chord(combo.clone(), keys))
 }
 
 /// Synthesise the down edge of a bare-modifier hold and return its release
@@ -585,63 +686,68 @@ pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
 /// HID keyboard: posted as `CGEvent`s alone, the modifiers reach only consumers
 /// that read modifier state, such as menus.
 pub fn press_hold_modifier(mods: BareModifiers) -> HeldChord {
-    let held = HeldChord {
-        kind: HeldChordKind::Modifiers(mods),
-    };
-    hold_transition(None, Some(&held.kind));
-    held
+    HeldChord::start(&HeldChordKind::Modifiers(mods))
 }
 
-fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordKind>) {
-    cfg_select! {
-        target_os = "macos" => {
-            let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-            // `HeldOutput::owners` is the only persistent modifier state. This
-            // bitmask is an event-ordering cursor: derive it from the map while
-            // holding the same mutex, advance it through the exact transition
-            // edges, then prove it reached the map's post-transition state.
-            let modifiers = output.modifiers();
-            let transition = output.transition(released, pressed);
-            let modifiers = macos::hold_keys(&transition.up, KeyPhase::Up, modifiers);
-            let modifiers = macos::hold_keys(&transition.down, KeyPhase::Down, modifiers);
-            debug_assert_eq!(modifiers, output.modifiers());
-            // The tap rides on the modifiers just posted, and owns nothing:
-            // its own down/up pair cancel out, leaving the cursor where the
-            // held state already is.
-            if let Some(key) = transition.tap {
-                let tapped = macos::hold_keys(&[key], KeyPhase::Down, modifiers);
-                let tapped = macos::hold_keys(&[key], KeyPhase::Up, tapped);
-                debug_assert_eq!(tapped, output.modifiers());
-            }
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn already_down_modifiers(output: &HeldOutput) -> Vec<HeldKey> {
+    #[cfg(target_os = "windows")]
+    return windows::held_modifiers_down(output);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = output;
+        Vec::new()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn apply_hold_transition(
+    output: &mut HeldOutput,
+    released: &[HeldKey],
+    pressed: &[HeldKey],
+    tapped: Option<HeldKey>,
+    already_down: &[HeldKey],
+) {
+    #[cfg(target_os = "macos")]
+    let modifiers = output.modifiers();
+    let transition = output.transition_keys(released, pressed, tapped, already_down);
+    #[cfg(target_os = "macos")]
+    {
+        let modifiers = macos::hold_keys(&transition.up, KeyPhase::Up, modifiers);
+        let modifiers = macos::hold_keys(&transition.down, KeyPhase::Down, modifiers);
+        debug_assert_eq!(modifiers, output.modifiers());
+        if let Some(key) = transition.tap {
+            let tapped = macos::hold_keys(&[key], KeyPhase::Down, modifiers);
+            let tapped = macos::hold_keys(&[key], KeyPhase::Up, tapped);
+            debug_assert_eq!(tapped, output.modifiers());
         }
-        target_os = "linux" => {
-            let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-            let transition = output.transition(released, pressed);
-            linux::hold_keys(&transition.up, KeyPhase::Up);
-            linux::hold_keys(&transition.down, KeyPhase::Down);
-            if let Some(key) = transition.tap {
-                linux::hold_keys(&[key], KeyPhase::Down);
-                linux::hold_keys(&[key], KeyPhase::Up);
-            }
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        platform::hold_keys(&transition.up, KeyPhase::Up);
+        platform::hold_keys(&transition.down, KeyPhase::Down);
+        if let Some(key) = transition.tap {
+            platform::hold_keys(&[key], KeyPhase::Down);
+            platform::hold_keys(&[key], KeyPhase::Up);
         }
-        target_os = "windows" => {
-            let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-            // Read the modifiers under the lock that orders held edges, so no
-            // other held edge lands between the read and the send.
-            let already_down = windows::held_modifiers_down(&output);
-            let transition = output.transition_around(released, pressed, &already_down);
-            windows::hold_keys(&transition.up, KeyPhase::Up);
-            windows::hold_keys(&transition.down, KeyPhase::Down);
-            if let Some(key) = transition.tap {
-                windows::hold_keys(&[key], KeyPhase::Down);
-                windows::hold_keys(&[key], KeyPhase::Up);
-            }
-        }
-        _ => {
-            tracing::warn!(
-                "held shortcut output unsupported on this platform"
-            );
-        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn tap_chord(kind: &HeldChordKind) {
+    let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    let already_down = already_down_modifiers(&output);
+    let keys = kind.held_keys(&already_down);
+    apply_hold_transition(&mut output, &[], &keys, None, &already_down);
+    apply_hold_transition(&mut output, &keys, &[], None, &already_down);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn press_combo(combo: &KeyCombo) {
+    if combo.modifiers().intersects(Modifiers::SIDED) {
+        tap_chord(&HeldChordKind::Chord(combo.clone(), HeldKeys::WholeChord));
+    } else {
+        platform::press_generic_combo(combo);
     }
 }
 
@@ -655,6 +761,31 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
 fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(output.modifiers())
+}
+
+/// Configure the Windows keyboard backend and invalidate every old hold.
+#[cfg(target_os = "windows")]
+pub fn configure_windows_hid_keyboard(enabled: bool) -> WindowsKeyboardStatus {
+    let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    if windows::hid_needs_configuration(enabled) {
+        let mut keys: Vec<_> = output
+            .owners
+            .iter()
+            .filter_map(|(key, owner)| owner.posted().then_some(*key))
+            .collect();
+        keys.sort_by_key(|key| matches!(key, HeldKey::Key(_)));
+        windows::hold_keys(&keys, KeyPhase::Up);
+        output.invalidate_windows_holds();
+        windows::configure_hid(enabled);
+    }
+    windows::hid_status()
+}
+
+/// Report whether Windows is issuing virtual keyboard reports.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn windows_hid_keyboard_status() -> WindowsKeyboardStatus {
+    windows::hid_status()
 }
 
 /// Run `post` with the keys held chords keep down, under the lock that orders
@@ -987,6 +1118,63 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
+    fn explicit_left_and_right_modifiers_have_separate_ownership() {
+        let right = bare("RightCtrl");
+        let left = bare("LeftCtrl");
+        let mut output = HeldOutput::default();
+        assert_eq!(
+            output.transition(None, Some(&right)).down,
+            [HeldKey::RightControl]
+        );
+        assert_eq!(
+            output.transition(None, Some(&left)).down,
+            [HeldKey::Control]
+        );
+        assert_eq!(
+            output.transition(Some(&right), None).up,
+            [HeldKey::RightControl]
+        );
+        assert_eq!(output.transition(Some(&left), None).up, [HeldKey::Control]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn explicit_left_does_not_borrow_a_right_key_already_down() {
+        let right_down = [HeldKey::RightControl];
+        let generic = bare("Ctrl");
+        let left = bare("LeftCtrl");
+        let mut output = HeldOutput::default();
+
+        let borrowed = generic.held_keys(&right_down);
+        assert_eq!(borrowed, right_down);
+        assert!(
+            output
+                .transition_keys(&[], &borrowed, None, &right_down)
+                .down
+                .is_empty()
+        );
+
+        let explicit = left.held_keys(&right_down);
+        assert_eq!(
+            output
+                .transition_keys(&[], &explicit, None, &right_down)
+                .down,
+            [HeldKey::Control]
+        );
+        assert_eq!(
+            output.transition_keys(&explicit, &[], None, &right_down).up,
+            [HeldKey::Control]
+        );
+        assert!(
+            output
+                .transition_keys(&borrowed, &[], None, &right_down)
+                .up
+                .is_empty()
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
     fn shared_control_stays_down_until_its_last_chord_ends() {
         let control_a = combo("Ctrl+A");
         let control_b = combo("Ctrl+B");
@@ -1159,7 +1347,7 @@ mod tests {
     fn super_plus_command_owns_the_physical_key_once() {
         let chord = combo("Cmd+Super+A");
         assert_eq!(
-            super::held_keys(&chord, HeldKeys::WholeChord),
+            whole(&chord).held_keys(&[]),
             vec![HeldKey::Command, HeldKey::Key(chord.key())]
         );
     }

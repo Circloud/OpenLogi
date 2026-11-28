@@ -105,9 +105,10 @@ pub(crate) fn configure_windows(
 #[cfg(target_os = "windows")]
 pub(crate) fn start_windows_helper(
     observable: std::sync::Arc<openlogi_agent_core::observable::ObservableState>,
+    activation: openlogi_inject::WindowsHidActivation,
 ) {
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = openlogi_inject::activate_windows_hid_keyboard() {
+        if let Err(error) = openlogi_inject::activate_windows_hid_keyboard(activation) {
             tracing::warn!(%error, "could not activate the Windows virtual keyboard");
         }
         publish_windows_status(&observable);

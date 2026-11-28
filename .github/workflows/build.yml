@@ -592,11 +592,11 @@ jobs:
           $testSigning = $env:SIGN_INSTALLERS -ne 'true'
           & ./packaging/windows/Prepare-WinUHid.ps1 -Architecture $env:TARGET_ARCH -SignedPackageUrl $url -SignedPackageSha256 $sha256 -AllowTestSigning:$testSigning
 
-      - name: Build OpenLogi executables
+      - name: Build the Windows HID relay
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi --target ${{ matrix.target }}
+          cargo build --release -p openlogi-inject --bin openlogi-hid-relay --target ${{ matrix.target }}
 
       # Federated (passwordless) login. Requires an app registration whose federated
       # credential subject is `repo:AprilNEA/OpenLogi:environment:release`, granted the
@@ -621,6 +621,27 @@ jobs:
           if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
             Register-PSRepository -Default
           }
+
+      # The relay runs from a protected system directory after opt-in, so
+      # sign it before embedding those exact bytes in the Agent.
+      - name: Sign the Windows HID relay
+        if: ${{ inputs.sign }}
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ env.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_CERT_PROFILE }}
+          files: '${{ github.workspace }}\target\${{ matrix.target }}\release\openlogi-hid-relay.exe'
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          cache-dependencies: false
+
+      - name: Build OpenLogi executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          OPENLOGI_WINDOWS_HID_RELAY_EXE="$(cygpath -am "target/${{ matrix.target }}/release/openlogi-hid-relay.exe")"
+          export OPENLOGI_WINDOWS_HID_RELAY_EXE
+          cargo build --release -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi --target ${{ matrix.target }}
 
       # Authenticode-signs via Artifact Signing (ex-Trusted Signing). The action only
       # runs on Windows runners. azure/login leaves an az CLI session that the action's
@@ -658,7 +679,7 @@ jobs:
           # HashMismatch (bytes no longer match the signature) are trust-store
           # independent and always ship-blockers; NotTrusted/UnknownError depend
           # on the runner's trust store, so they stay log-only.
-          foreach ($exe in 'openlogi-desktop.exe', 'openlogi-overlay.exe', 'openlogi-agent.exe', 'openlogi.exe') {
+          foreach ($exe in 'openlogi-desktop.exe', 'openlogi-overlay.exe', 'openlogi-agent.exe', 'openlogi.exe', 'openlogi-hid-relay.exe') {
             $sig = Get-AuthenticodeSignature "target\${{ matrix.target }}\release\$exe"
             $sig | Format-List
             if ($null -eq $sig.SignerCertificate -or

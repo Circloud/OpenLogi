@@ -122,7 +122,15 @@ impl Booted {
         let launch_at_login = config.app_settings.launch_at_login;
         let core = startup::bootstrap(config).await?;
         #[cfg(target_os = "windows")]
-        crate::virtual_keyboard::configure_windows(windows_hid_keyboard, &core.observable);
+        {
+            crate::virtual_keyboard::configure_windows(windows_hid_keyboard, &core.observable);
+            if windows_hid_keyboard {
+                crate::virtual_keyboard::start_windows_helper(
+                    std::sync::Arc::clone(&core.observable),
+                    openlogi_inject::WindowsHidActivation::Restore,
+                );
+            }
+        }
         Some(Self {
             core,
             signals: ShutdownSignals::install(),

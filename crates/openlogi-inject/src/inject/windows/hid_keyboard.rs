@@ -54,8 +54,17 @@ pub(in crate::inject) fn configure(enabled: bool) {
     }
 }
 
-/// Open an explicit, session-scoped elevated keyboard helper.
-pub fn activate() -> io::Result<()> {
+/// Whether this connection may trigger an explicit UAC prompt.
+#[derive(Clone, Copy)]
+pub enum WindowsHidActivation {
+    /// Restore a previously authorized service without prompting.
+    Restore,
+    /// The user just enabled the feature or selected Retry.
+    UserRequested,
+}
+
+/// Use the enrolled service, provisioning it only for an explicit request.
+pub fn activate(activation: WindowsHidActivation) -> io::Result<()> {
     let attempt = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
     {
         let mut output = output();
@@ -64,16 +73,10 @@ pub fn activate() -> io::Result<()> {
         }
         *output = Output::Starting(attempt);
     }
-    let process = HidProcess::launch().and_then(|mut process| {
-        if !matches!(*output(), Output::Starting(id) if id == attempt) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "HID activation canceled",
-            ));
-        }
-        process.start()?;
-        Ok(process)
-    });
+    let process = HidProcess::launch(
+        matches!(activation, WindowsHidActivation::UserRequested),
+        || matches!(*output(), Output::Starting(id) if id == attempt),
+    );
 
     let mut held = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     let mut output = output();

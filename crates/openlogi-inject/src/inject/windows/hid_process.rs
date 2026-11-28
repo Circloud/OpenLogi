@@ -1,4 +1,5 @@
-//! The elevated HID process serves one verified local Agent connection.
+//! Connect the ordinary Agent to the enrolled HID relay. Elevation is only
+//! used for the explicit provisioning request.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -12,8 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SERVICE_DOES_NOT_EXIST, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -37,6 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use super::hid_report::{CONSUMER_ID, KeyboardReport, report_size};
 use super::winuhid::WinUhid;
 
+mod service;
+
 const SWITCH: &str = "--windows-hid-keyboard";
 const PIPE_PREFIX: &str = r"\\.\pipe\openlogi-hid-keyboard-";
 const START: u8 = 0xf0;
@@ -44,27 +47,73 @@ const READY: u8 = 0xf1;
 const FAILED: u8 = 0xf2;
 const STOP: u8 = 0xf3;
 const START_TIMEOUT: Duration = Duration::from_secs(120);
+const RELAY_TIMEOUT: Duration = Duration::from_secs(8);
 const POLL: Duration = Duration::from_millis(15);
 
 pub(super) struct HidProcess {
     pipe: File,
-    process: OwnedHandle,
+    provisioner: Option<OwnedHandle>,
 }
 
 impl HidProcess {
-    pub(super) fn launch() -> io::Result<Self> {
+    pub(super) fn launch(
+        may_provision: bool,
+        still_requested: impl Fn() -> bool,
+    ) -> io::Result<Self> {
+        connect_or_provision(
+            may_provision,
+            || {
+                if !still_requested() {
+                    return Err(activation_cancelled());
+                }
+                Self::relay()
+            },
+            || Self::provision(&still_requested),
+        )
+    }
+
+    fn relay() -> io::Result<Self> {
+        let control_name = pipe_name()?;
+        let worker_name = pipe_name()?;
+        let mut control = Self {
+            pipe: create_pipe(&control_name)?,
+            provisioner: None,
+        };
+        let mut worker = Self {
+            pipe: create_pipe(&worker_name)?,
+            provisioner: None,
+        };
+        let deadline = Instant::now() + RELAY_TIMEOUT;
+        control.connect(service::start(&control_name, &worker_name)?, deadline)?;
+        let mut pid = [0; 4];
+        control.wait_for_bytes(4, deadline)?;
+        control.pipe.read_exact(&mut pid)?;
+        worker.connect(u32::from_le_bytes(pid), deadline)?;
+        worker.start(deadline)?;
+        Ok(worker)
+    }
+
+    fn provision(still_requested: impl Fn() -> bool) -> io::Result<()> {
         let name = pipe_name()?;
         let executable = std::env::current_exe()?;
         let pipe = create_pipe(&name)?;
         let process = elevate(&executable, &name)?;
-        let child = Self { pipe, process };
-        child.connect()?;
-        Ok(child)
+        // SAFETY: the process handle is owned for the entire query.
+        let pid = unsafe { GetProcessId(process.as_raw_handle()) };
+        let mut child = Self {
+            pipe,
+            provisioner: Some(process),
+        };
+        let deadline = Instant::now() + START_TIMEOUT;
+        child.connect(pid, deadline)?;
+        if !still_requested() {
+            return Err(activation_cancelled());
+        }
+        child.start(deadline)
     }
 
-    pub(super) fn start(&mut self) -> io::Result<()> {
+    fn start(&mut self, deadline: Instant) -> io::Result<()> {
         self.send(&[START])?;
-        let deadline = Instant::now() + START_TIMEOUT;
         loop {
             let waiting = self.waiting()?;
             if waiting > 0 {
@@ -112,13 +161,10 @@ impl HidProcess {
         Ok(())
     }
 
-    fn connect(&self) -> io::Result<()> {
-        // SAFETY: the process handle remains owned for the entire call.
-        let expected = unsafe { GetProcessId(self.process.as_raw_handle()) };
+    fn connect(&self, expected: u32, deadline: Instant) -> io::Result<()> {
         if expected == 0 {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::other("Windows returned no HID relay process ID"));
         }
-        let deadline = Instant::now() + START_TIMEOUT;
         loop {
             match connected_client(&self.pipe)? {
                 Some(pid) if pid == expected => return Ok(()),
@@ -134,8 +180,10 @@ impl HidProcess {
     }
 
     fn exited(&self) -> bool {
-        // SAFETY: the owned process handle is valid.
-        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        self.provisioner.as_ref().is_some_and(|process| {
+            // SAFETY: the provisioner process handle is owned.
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        })
     }
 
     pub(super) fn check(&self) -> io::Result<()> {
@@ -176,58 +224,106 @@ impl HidProcess {
     }
 
     pub(super) fn stop(mut self) {
-        if self.send(&[STOP]).is_err() {
-            drop(self.pipe);
-        }
-        // SAFETY: the process handle remains owned through the bounded wait.
-        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 1000) };
+        let _ = self.send(&[STOP]);
     }
+}
+
+fn activation_cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "HID activation canceled")
+}
+
+fn connect_or_provision<T>(
+    may_provision: bool,
+    mut connect: impl FnMut() -> io::Result<T>,
+    provision: impl FnOnce() -> io::Result<()>,
+) -> io::Result<T> {
+    match connect() {
+        Err(error) if may_provision && requires_provisioning(&error) => {
+            provision()?;
+            connect()
+        }
+        result => result,
+    }
+}
+
+fn requires_provisioning(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error().map(i32::cast_unsigned),
+        Some(ERROR_SERVICE_DOES_NOT_EXIST | ERROR_FILE_NOT_FOUND)
+    )
 }
 
 /// Handle a helper invocation before starting any of the agent's ordinary services.
-pub fn helper_entry(install: impl FnOnce() -> io::Result<()>) -> Option<io::Result<()>> {
+pub fn helper_entry(
+    install: impl FnOnce() -> io::Result<()>,
+    relay_image: &[u8],
+) -> Option<io::Result<()>> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(SWITCH)) {
+    let arg = args.next()?;
+    if arg != OsStr::new(SWITCH) {
         return None;
     }
-    Some(serve(
-        args.next().as_deref(),
-        args.next().as_deref(),
-        install,
-    ))
+    Some((|| {
+        let name = parse_pipe(args.next().as_deref())?;
+        let agent = parse_agent_pid(args.next().as_deref())?;
+        let mut pipe = connect_agent(&name, agent)?;
+        if !same_executable(agent)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unexpected OpenLogi agent",
+            ));
+        }
+        read_start(&mut pipe)?;
+        let result = connect_keyboard(install).and_then(|_| service::install(agent, relay_image));
+        reply(&mut pipe, result)
+    })())
 }
 
-fn serve(
-    name: Option<&OsStr>,
-    agent_pid: Option<&OsStr>,
-    install: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let name = name
-        .and_then(OsStr::to_str)
+/// Enter the dedicated Windows service or its console-session relay.
+pub fn service_entry() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let mode = args
+        .next()
+        .ok_or_else(|| io::Error::other("missing HID service mode"))?;
+    service::entry(&mode, args).ok_or_else(|| io::Error::other("invalid HID service mode"))?
+}
+
+fn parse_pipe(name: Option<&OsStr>) -> io::Result<String> {
+    name.and_then(OsStr::to_str)
         .and_then(|value| {
             value
                 .strip_prefix(PIPE_PREFIX)
                 .map(|suffix| (value, suffix))
         })
         .filter(|(_, suffix)| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|(value, _)| value)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid HID helper pipe"))?;
-    let agent_pid: u32 = agent_pid
+        .map(|(value, _)| value.to_owned())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid HID helper pipe"))
+}
+
+fn parse_agent_pid(agent_pid: Option<&OsStr>) -> io::Result<u32> {
+    agent_pid
         .and_then(OsStr::to_str)
         .and_then(|value| value.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid HID agent process"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid HID agent process"))
+}
+
+fn connect_agent(name: &str, agent_pid: u32) -> io::Result<File> {
     // An elevated pipe client must not lend its token to the pipe server.
-    let mut pipe = OpenOptions::new()
+    let pipe = OpenOptions::new()
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name)?;
-    if peer_pid(&pipe, false)? != agent_pid || !same_executable(agent_pid)? {
+    if peer_pid(&pipe, false)? != agent_pid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unexpected OpenLogi agent",
         ));
     }
+    Ok(pipe)
+}
+
+fn read_start(pipe: &mut File) -> io::Result<()> {
     let mut command = [0];
     pipe.read_exact(&mut command)?;
     if command[0] != START {
@@ -236,7 +332,11 @@ fn serve(
             "invalid HID helper start",
         ));
     }
-    match WinUhid::connect().or_else(|first| {
+    Ok(())
+}
+
+fn connect_keyboard(install: impl FnOnce() -> io::Result<()>) -> io::Result<WinUhid> {
+    WinUhid::connect().or_else(|first| {
         if matches!(first.kind(), io::ErrorKind::NotFound) {
             install()?;
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -253,14 +353,12 @@ fn serve(
         } else {
             Err(first)
         }
-    }) {
-        Ok(mut keyboard) => {
-            pipe.write_all(&[READY])?;
-            let result = forward(&mut pipe, &mut keyboard);
-            let _ = keyboard.send(&KeyboardReport::default().bytes());
-            let _ = keyboard.send(&[CONSUMER_ID, 0, 0]);
-            result
-        }
+    })
+}
+
+fn reply(pipe: &mut File, result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Ok(()) => pipe.write_all(&[READY]),
         Err(error) => {
             let code = error.raw_os_error().unwrap_or(1).to_le_bytes();
             pipe.write_all(&[FAILED, code[0], code[1], code[2], code[3]])?;
@@ -269,7 +367,28 @@ fn serve(
     }
 }
 
-fn forward(pipe: &mut File, keyboard: &mut WinUhid) -> io::Result<()> {
+fn serve_keyboard(pipe: &mut File, allow_report: impl Fn() -> bool) -> io::Result<()> {
+    read_start(pipe)?;
+    let mut keyboard = match WinUhid::connect() {
+        Ok(keyboard) => keyboard,
+        Err(error) => return reply(pipe, Err(error)),
+    };
+    reply(pipe, Ok(()))?;
+    let result = forward(pipe, &mut keyboard, &allow_report);
+    release_keys(&mut keyboard);
+    result
+}
+
+fn release_keys(keyboard: &mut WinUhid) {
+    let _ = keyboard.send(&KeyboardReport::default().bytes());
+    let _ = keyboard.send(&[CONSUMER_ID, 0, 0]);
+}
+
+fn forward(
+    pipe: &mut File,
+    keyboard: &mut WinUhid,
+    allow_report: &impl Fn() -> bool,
+) -> io::Result<()> {
     let mut report = [0; 18];
     loop {
         match pipe.read_exact(&mut report[..1]) {
@@ -288,7 +407,11 @@ fn forward(pipe: &mut File, keyboard: &mut WinUhid) -> io::Result<()> {
             io::Error::new(io::ErrorKind::InvalidData, "unexpected HID report ID")
         })?;
         pipe.read_exact(&mut report[1..size])?;
-        keyboard.send(&report[..size])?;
+        if allow_report() {
+            keyboard.send(&report[..size])?;
+        } else {
+            release_keys(keyboard);
+        }
     }
 }
 
@@ -441,6 +564,61 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn boot_restore_has_no_elevation_path() {
+        let result = connect_or_provision(
+            false,
+            || {
+                Err::<(), _>(io::Error::from_raw_os_error(
+                    ERROR_SERVICE_DOES_NOT_EXIST.cast_signed(),
+                ))
+            },
+            || panic!("restoring at startup must never request consent"),
+        );
+        assert_eq!(
+            result.unwrap_err().raw_os_error(),
+            Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed())
+        );
+        assert_eq!(
+            connect_or_provision(false, || Ok(3), || panic!("service is ready")).unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn explicit_activation_provisions_and_reconnects_only_when_needed() {
+        let installed = Cell::new(false);
+        let result = connect_or_provision(
+            true,
+            || {
+                if installed.get() {
+                    Ok(3)
+                } else {
+                    Err(io::Error::from_raw_os_error(
+                        ERROR_SERVICE_DOES_NOT_EXIST.cast_signed(),
+                    ))
+                }
+            },
+            || {
+                installed.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 3);
+        let result = connect_or_provision(
+            true,
+            || {
+                Err::<(), _>(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "relay disconnected",
+                ))
+            },
+            || panic!("a disconnected relay does not justify installing it"),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
 
     #[test]
     fn nonblocking_pipe_waits_for_a_client_and_reports_its_pid() -> io::Result<()> {

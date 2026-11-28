@@ -31,12 +31,13 @@ mod hid_report;
 mod keyboard_layout;
 mod winuhid;
 
-pub use hid_keyboard::{WindowsKeyboardStatus, activate as activate_hid};
+pub use hid_keyboard::{WindowsHidActivation, WindowsKeyboardStatus, activate as activate_hid};
 pub(super) use hid_keyboard::{
     configure as configure_hid, needs_configuration as hid_needs_configuration,
     status as hid_status,
 };
 pub use hid_process::helper_entry as windows_hid_keyboard_helper;
+pub use hid_process::service_entry as windows_hid_service_entry;
 use hid_report::ConsumerControl;
 
 use keyboard_layout::ForegroundLayout;

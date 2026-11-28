@@ -89,9 +89,11 @@ END
 fn embed_windows_hid_package(out: &std::path::Path) {
     const PACKAGE: &str = "OPENLOGI_WINDOWS_HID_DRIVER_DIR";
     const TEST: &str = "OPENLOGI_WINDOWS_HID_ALLOW_TEST_CERTIFICATE";
+    const RELAY: &str = "OPENLOGI_WINDOWS_HID_RELAY_EXE";
     const TEST_CERTIFICATE: &str = "OpenLogiHidTest.cer";
     println!("cargo:rerun-if-env-changed={PACKAGE}");
     println!("cargo:rerun-if-env-changed={TEST}");
+    println!("cargo:rerun-if-env-changed={RELAY}");
     let mut source = String::from("const DRIVER_FILES: &[(&str, &[u8])] = &[\n");
     let mut certificate = String::from("None");
     if let Some(directory) = env::var_os(PACKAGE).map(PathBuf::from) {
@@ -124,5 +126,14 @@ fn embed_windows_hid_package(out: &std::path::Path) {
         "];\nconst TEST_CERTIFICATE: Option<&[u8]> = {certificate};"
     )
     .expect("write driver certificate entry");
+    let relay = if let Some(path) = env::var_os(RELAY).map(PathBuf::from) {
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::copy(path, out.join("openlogi-hid-relay.exe")).expect("copy the Windows HID relay");
+        r#"include_bytes!("openlogi-hid-relay.exe")"#
+    } else {
+        "&[]"
+    };
+    writeln!(source, "pub(crate) const HID_RELAY: &[u8] = {relay};")
+        .expect("write HID relay entry");
     fs::write(out.join("windows_hid_payload.rs"), source).expect("write bundled WinUHid manifest");
 }

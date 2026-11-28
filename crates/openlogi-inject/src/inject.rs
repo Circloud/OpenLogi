@@ -24,8 +24,8 @@ mod macos;
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product};
 #[cfg(target_os = "windows")]
 pub use windows::{
-    WindowsKeyboardStatus, activate_hid as activate_windows_hid_keyboard,
-    windows_hid_keyboard_helper,
+    WindowsHidActivation, WindowsKeyboardStatus, activate_hid as activate_windows_hid_keyboard,
+    windows_hid_keyboard_helper, windows_hid_service_entry,
 };
 
 #[cfg(any(target_os = "macos", test))]

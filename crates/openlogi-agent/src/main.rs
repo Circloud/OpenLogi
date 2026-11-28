@@ -57,8 +57,10 @@ use tracing::{info, warn};
 
 fn main() {
     #[cfg(target_os = "windows")]
-    if let Some(result) = openlogi_inject::windows_hid_keyboard_helper(windows_hid_install::install)
-    {
+    if let Some(result) = openlogi_inject::windows_hid_keyboard_helper(
+        windows_hid_install::install,
+        windows_hid_install::HID_RELAY,
+    ) {
         if let Err(error) = result {
             eprintln!("Windows HID helper: {error}");
             std::process::exit(1);

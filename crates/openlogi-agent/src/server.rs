@@ -185,7 +185,10 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
 impl Agent for AgentServer {
     async fn activate_windows_hid_keyboard(self, _: Context) {
         #[cfg(target_os = "windows")]
-        crate::virtual_keyboard::start_windows_helper(self.observable);
+        crate::virtual_keyboard::start_windows_helper(
+            self.observable,
+            openlogi_inject::WindowsHidActivation::UserRequested,
+        );
     }
 
     async fn protocol_version(self, _: Context) -> u32 {
